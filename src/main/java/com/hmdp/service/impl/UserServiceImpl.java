@@ -1,5 +1,8 @@
 package com.hmdp.service.impl;
 
+import cn.hutool.core.bean.BeanUtil;
+import cn.hutool.core.bean.copier.CopyOptions;
+import cn.hutool.core.lang.UUID;
 import cn.hutool.core.util.RandomUtil;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
@@ -9,16 +12,23 @@ import com.hmdp.dto.UserDTO;
 import com.hmdp.entity.User;
 import com.hmdp.mapper.UserMapper;
 import com.hmdp.service.IUserService;
+import com.hmdp.utils.RedisConstants;
 import com.hmdp.utils.RegexUtils;
 import com.hmdp.utils.SystemConstants;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.BeanUtils;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.data.redis.core.RedisTemplate;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import javax.servlet.http.HttpSession;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.TimeUnit;
 
 /**
  * <p>
@@ -34,6 +44,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
 
     @Autowired
     private UserMapper userMapper;
+
+    @Autowired
+    StringRedisTemplate stringRedisTemplate;
+    @Qualifier("redisTemplate")
+    @Autowired
+    private RedisTemplate redisTemplate;
 
     /**
      * 发送短信验证码，并保存验证码
@@ -52,9 +68,12 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
 
         // 3. 如果符合，生成验证码
         String code = RandomUtil.randomNumbers(6);
-        // 4. 保存验证码到session
-        session.setAttribute("code", code);
-        session.setAttribute("phone", phone);
+
+        // 4. 保存验证码到 redis中 2分钟后过期  set key value ex 120
+        stringRedisTemplate.opsForValue()
+                .set(RedisConstants.LOGIN_CODE_KEY + phone, code,
+                        RedisConstants.LOGIN_CODE_TTL, TimeUnit.MINUTES);
+
         // 5. 发送验证码
         log.debug("发送短信验证码成功，验证码：{}", code);
         // 返回ok
@@ -77,16 +96,13 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             return Result.fail("手机号格式错误");
         }
 
-        // 2. 校验验证码
-        String sessionPhone = (String) session.getAttribute("phone");
-        String sessionCode = (String) session.getAttribute("code");
+        // 3. 从redis中获取验证码并校验
         String code = loginForm.getCode();
-        if (StringUtils.isEmpty(sessionPhone) ||
-                StringUtils.isEmpty(sessionCode) ||
-                !sessionPhone.equals(phone) ||
-                !sessionCode.equals(code)) {
+        String cacheCode = stringRedisTemplate.opsForValue()
+                .get(RedisConstants.LOGIN_CODE_KEY + phone);
+        if (code == null || !code.equals(cacheCode)) {
 
-            // 3. 不一致，报错
+            // 不一致，报错
             return Result.fail("验证码错误");
         }
 
@@ -103,12 +119,28 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
             userMapper.insert(user);
         }
 
-        // 7. 保存用户到session中
+        // 7. 保存用户到redis中
+        // 7.1 随机生成token，作为登录令牌
+        String token = UUID.randomUUID().toString(true);
+        // 7.2 将user转为hash存储到redis中
         UserDTO userDTO = new UserDTO();
         BeanUtils.copyProperties(user, userDTO);
-        session.setAttribute("user", userDTO);
+        // 7.3 存储
+        Map<String, Object> map = BeanUtil.beanToMap(userDTO, new HashMap<>(),
+                CopyOptions.create()
+                        // 忽略为 null 的字段，防止下面调用
+                        .setIgnoreNullValue(true)
+                        // 把每个字段的值（包括 Long 类型的 id）都转成String
+                        .setFieldValueEditor((fieldName, fieldValue) -> fieldValue.toString()));
+        stringRedisTemplate.opsForHash()
+                .putAll(RedisConstants.LOGIN_USER_KEY + token, map);
+        // 7.4 设置token有效期 30min
+        stringRedisTemplate
+                .expire(RedisConstants.LOGIN_USER_KEY + token,
+                        RedisConstants.LOGIN_USER_TTL, TimeUnit.MINUTES);
 
-        return Result.ok();
+        // 8. 返回token
+        return Result.ok(token);
     }
 
     /**
@@ -123,5 +155,4 @@ public class UserServiceImpl extends ServiceImpl<UserMapper, User> implements IU
         user.setNickName(SystemConstants.USER_NICK_NAME_PREFIX + RandomUtil.randomString(6));
         return user;
     }
-
 }

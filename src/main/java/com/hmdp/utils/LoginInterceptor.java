@@ -25,38 +25,16 @@ public class LoginInterceptor implements HandlerInterceptor {
      */
     @Override
     public boolean preHandle(HttpServletRequest request, HttpServletResponse response, Object handler) throws Exception {
-        // 1. 获取session
-        HttpSession session = request.getSession();
 
-        // 2. 获取session中的用户
-        UserDTO user = (UserDTO) session.getAttribute("user");
-
-        // 3. 判断用户是否存在
+        // 1. 获取ThreadLocal中的user
+        UserDTO user = UserHolder.getUser();
+        // 2. 如果为空，进行拦截
         if (user == null) {
-            // 4. 用户不存在，拦截 发送401状态码
+            // 设置401状态码
             response.setStatus(401);
             return false;
         }
-
-        // 5. 用户存在，保存用户信息到ThreadLocal
-        UserDTO userDTO = new UserDTO();
-        BeanUtils.copyProperties(user, userDTO);
-        UserHolder.saveUser(userDTO);
-
-        // 6. 放行
+        // 3. 非空，说明用户存在
         return true;
-    }
-
-    /**
-     * 后置拦截器，移除用户
-     * @param request
-     * @param response
-     * @param handler
-     * @param ex
-     * @throws Exception
-     */
-    @Override
-    public void afterCompletion(HttpServletRequest request, HttpServletResponse response, Object handler, Exception ex) throws Exception {
-        UserHolder.removeUser();
     }
 }
