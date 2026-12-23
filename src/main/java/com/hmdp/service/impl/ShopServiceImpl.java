@@ -11,8 +11,10 @@ import com.baomidou.mybatisplus.extension.service.impl.ServiceImpl;
 import com.hmdp.utils.RedisConstants;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import javax.annotation.Resource;
+import java.util.concurrent.TimeUnit;
 
 /**
  * <p>
@@ -48,17 +50,47 @@ public class ShopServiceImpl extends ServiceImpl<ShopMapper, Shop> implements IS
             return Result.ok(shop);
         }
 
+        // 判断命中的是否为空值
+        if (shopStr != null) {
+            return Result.fail("店铺信息不存在");
+        }
+
         //3. 不存在，查询数据库
         Shop shop = shopMapper.selectById(id);
 
         // 4. 不存在，返回错误
         if (shop == null) {
+            // 将空值写入redis
+            stringRedisTemplate.opsForValue().set(key, "",
+                    RedisConstants.CACHE_NULL_TTL, TimeUnit.MINUTES);
             return Result.fail("店铺不存在");
         }
 
         // 5. 存在，写入redis
-        stringRedisTemplate.opsForValue().set(key, JSONUtil.toJsonStr(shop));
+        stringRedisTemplate.opsForValue().set(key, JSONUtil.toJsonStr(shop),
+                RedisConstants.CACHE_SHOP_TTL, TimeUnit.MINUTES);
 
         return Result.ok(shop);
+    }
+
+    /**
+     * 更新商铺信息
+     * @param shop
+     * @return
+     */
+    @Override
+    @Transactional
+    public Result updateShop(Shop shop) {
+        Long id = shop.getId();
+        if (id == null) {
+            return Result.fail("id不能为空");
+        }
+
+        // 1. 修改数据库信息
+        baseMapper.updateById(shop);
+        // 2. 删除缓存（懒加载）
+        String key = RedisConstants.CACHE_SHOP_KEY + shop.getId();
+        stringRedisTemplate.delete(key);
+        return Result.ok();
     }
 }
